@@ -7,7 +7,7 @@ Catalog, product pages, cart, a four-step checkout and an order page, all wired 
 Your Astro site owns every pixel. Neuron Cart owns the cart, checkout, payments, tax,
 shipping and orders.
 
-<!-- GIF: catalog → add to cart → checkout → order page, about 15 seconds -->
+![Adding two items, checking out as a guest and landing on the order page, in the starter as scaffolded](demo.gif)
 
 ## Try it in one command
 
