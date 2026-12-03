@@ -1,0 +1,479 @@
+---
+import Layout from '../../components/Layout.astro';
+import CheckoutSteps from '../../components/CheckoutSteps.astro';
+import TrustSignals from '../../components/TrustSignals.astro';
+import { loadCheckout, getStorePolicy } from '../../lib/checkout-flow';
+import { formatMoney } from '../../lib/cart';
+
+export const prerender = false;
+
+const state = await loadCheckout(Astro.cookies);
+if (!state) return Astro.redirect('/cart');
+if (state.step !== 'review') {
+  return Astro.redirect(
+    state.step === 'identify' ? '/checkout/identify'
+    : state.step === 'address' ? '/checkout/address'
+    : '/checkout/shipping'
+  );
+}
+
+const { policy } = await getStorePolicy();
+const cart = state.cart;
+const a = cart.shippingAddress!;
+
+/**
+ * Under `required`, an order needs a phone proven by code. A shopper who
+ * identified by email never did that, so the button is held and the way
+ * out is a link back to step 1 rather than a refusal at the end.
+ *
+ * The server enforces this regardless — `confirm` refuses with
+ * PHONE_VERIFICATION_REQUIRED — so this is courtesy, not control.
+ */
+const needsVerifiedPhone = policy === 'required' && !state.customer?.phoneVerifiedAt;
+const taxUnavailable = cart.taxStatus === 'unavailable';
+---
+
+<Layout title="Review your order" cart={cart}>
+  <CheckoutSteps current="review" />
+
+  <div style="display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <div style="display:grid;gap:16px">
+      <div class="card">
+        <h1 style="font-size:20px;margin:0 0 16px">Review and place your order</h1>
+
+        <div style="display:grid;gap:14px;font-size:14px">
+          <div style="display:flex;justify-content:space-between;gap:12px">
+            <span class="muted">Contact</span>
+            <span style="text-align:right">
+              {state.contact.phone ?? state.contact.email}
+              {state.customer?.phoneVerifiedAt && <span class="muted"> · verified</span>}
+              <a href="/checkout/identify" style="margin-left:8px">Change</a>
+            </span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:12px">
+            <span class="muted">Ship to</span>
+            <span style="text-align:right">
+              {a.firstName} {a.lastName}<br />
+              {a.line1}{a.line2 ? `, ${a.line2}` : ''}<br />
+              {`${a.city}, ${a.state} ${a.postalCode}`}
+              <a href="/checkout/address" style="margin-left:8px">Change</a>
+            </span>
+          </div>
+          <div style="display:flex;justify-content:space-between;gap:12px">
+            <span class="muted">Delivery</span>
+            <span style="text-align:right">
+              {cart.shippingRateName}
+              <a href="/checkout/shipping" style="margin-left:8px">Change</a>
+            </span>
+          </div>
+        </div>
+      </div>
+
+      <form
+        id="place"
+        class="card"
+        style="display:grid;gap:14px"
+        data-gated={needsVerifiedPhone ? 'yes' : undefined}
+        data-ship={JSON.stringify({
+          name: `${a.firstName} ${a.lastName}`,
+          line1: a.line1,
+          line2: a.line2 ?? '',
+          city: a.city,
+          state: a.state,
+          postalCode: a.postalCode,
+          country: a.country ?? 'US',
+        })}
+      >
+        <h2 style="font-size:16px;margin:0">Payment</h2>
+
+        {/* What goes in here is decided by the store's payment provider, not
+            by this template: the server hands back a `clientType` and the
+            script below mounts the matching UI. A developer-mode store gets
+            nothing at all, which is why this starts empty rather than
+            rendering fields nobody may need. */}
+        <div id="card-step" hidden>
+          {/* Stripe mounts its Payment Element into this. */}
+          <div id="card-mount"></div>
+
+          {/* Authorize.net has no hosted element — Accept.js tokenizes plain
+              inputs in the page. The card number never reaches this server:
+              it goes to Authorize.net and comes back as an opaque pair. */}
+          <div id="card-fields" hidden>
+            <label>Card number
+              <input id="cc-number" inputmode="numeric" autocomplete="cc-number"
+                     maxlength="19" placeholder="4111 1111 1111 1111" />
+            </label>
+            <div style="display:grid;gap:14px;grid-template-columns:1fr 1fr 1fr">
+              <label>Month<input id="cc-month" inputmode="numeric" autocomplete="cc-exp-month" maxlength="2" placeholder="MM" /></label>
+              <label>Year<input id="cc-year" inputmode="numeric" autocomplete="cc-exp-year" maxlength="4" placeholder="YYYY" /></label>
+              <label>CVV<input id="cc-cvv" inputmode="numeric" autocomplete="cc-csc" maxlength="4" placeholder="123" /></label>
+            </div>
+          </div>
+        </div>
+
+        {/* Billing defaults to the shipping address, which is true for most
+            orders. Unticking reveals the fields rather than showing eight
+            more inputs to everyone who doesn't need them. */}
+        <label style="display:flex;gap:8px;align-items:center;font-size:14px">
+          <input type="checkbox" name="billingSame" checked data-billing-same />
+          Billing address is the same as shipping
+        </label>
+
+        <div data-billing-fields hidden>
+          <div style="display:grid;gap:14px;grid-template-columns:1fr 1fr">
+            <label>First name<input name="billFirstName" value={a.firstName} /></label>
+            <label>Last name<input name="billLastName" value={a.lastName} /></label>
+          </div>
+          <label>Address<input name="billLine1" autocomplete="billing address-line1" /></label>
+          <label>Apartment, suite, etc. <span class="muted">(optional)</span>
+            <input name="billLine2" autocomplete="billing address-line2" />
+          </label>
+          <div style="display:grid;gap:14px;grid-template-columns:2fr 1fr 1fr">
+            <label>City<input name="billCity" autocomplete="billing address-level2" /></label>
+            <label>State<input name="billState" maxlength="2" autocomplete="billing address-level1" /></label>
+            <label>ZIP<input name="billPostalCode" autocomplete="billing postal-code" /></label>
+          </div>
+        </div>
+
+        {needsVerifiedPhone ? (
+          <>
+            <button class="btn" type="submit" disabled>Verify your phone to continue</button>
+            <p class="muted" style="margin:0;font-size:13px">
+              This store confirms every order with a texted code.
+              <a href="/checkout/identify">Add a phone number</a>.
+            </p>
+          </>
+        ) : (
+          <button class="btn" type="submit">
+            Place order — {formatMoney(cart.total ?? cart.subtotal)}
+          </button>
+        )}
+
+        <p class="muted" style="margin:0;font-size:13px" id="payment-note">
+          {cart.developerMode
+            ? 'Developer mode: no card required, nothing is charged.'
+            : 'Loading secure payment…'}
+        </p>
+        <p id="error" role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+
+        <TrustSignals />
+      </form>
+    </div>
+
+    <div class="card" style="height:fit-content">
+      <h2 style="font-size:16px;margin:0 0 12px">Order summary</h2>
+      {cart.items.map((item) => (
+        <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px">
+          <span>{item.name} × {item.quantity}</span>
+          <span>{formatMoney(item.unitPrice * item.quantity)}</span>
+        </div>
+      ))}
+      <div style="border-top:1px solid var(--line);margin-top:12px;padding-top:12px;display:grid;gap:6px;font-size:14px">
+        <div style="display:flex;justify-content:space-between">
+          <span class="muted">Subtotal</span><span>{formatMoney(cart.subtotal)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between">
+          <span class="muted">Shipping</span>
+          <span>{cart.shippingAmount ? formatMoney(cart.shippingAmount) : 'Free'}</span>
+        </div>
+        {/* A tax provider that failed leaves a stale number. Saying so beats
+            presenting a total as final when it isn't. */}
+        <div style="display:flex;justify-content:space-between">
+          <span class="muted">Tax</span>
+          <span>{taxUnavailable ? 'Calculated at charge' : formatMoney(cart.taxAmount ?? 0)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);padding-top:8px;margin-top:4px">
+          <strong>Total</strong><strong>{formatMoney(cart.total ?? cart.subtotal)}</strong>
+        </div>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<style>
+  /* `hidden` is display:none from the UA stylesheet, and ANY inline or
+     later display declaration beats it — which is how a checked "same as
+     shipping" box shipped with the billing fields still on screen. Layout
+     lives here so the attribute keeps working. */
+  [data-billing-fields] {
+    display: grid;
+    gap: 14px;
+  }
+  [data-billing-fields][hidden] {
+    display: none;
+  }
+
+  /* Same trap as above: `hidden` only wins while nothing else sets display. */
+  #card-step,
+  #card-fields {
+    display: grid;
+    gap: 14px;
+  }
+  #card-step[hidden],
+  #card-fields[hidden] {
+    display: none;
+  }
+  /* Reserve the Payment Element's space so the button doesn't jump when
+     Stripe finishes mounting. */
+  #card-mount:not(:empty) {
+    min-height: 220px;
+  }
+</style>
+
+<script>
+  /**
+   * The card step is three flows behind one button, and which one runs is
+   * the SERVER's answer, not this template's guess: `/api/checkout/payment-intent`
+   * returns a `clientType` and the right UI mounts under it.
+   *
+   *   stripe_elements — Stripe's Payment Element, confirmed in the browser
+   *                     against this intent's client secret. The confirm call
+   *                     that follows only verifies what already happened.
+   *   hosted_fields   — Authorize.net Accept.js. The card goes straight to
+   *                     Authorize.net and comes back as an opaque pair, which
+   *                     re-opens the intent. Nothing card-shaped touches this
+   *                     store's server on the way.
+   *   custom_webhook  — developer mode and merchant-hosted gateways: no card
+   *                     UI, place the order.
+   *
+   * The card inputs deliberately have no `name` attributes: the form is
+   * serialized wholesale to place-order, and a PAN in that payload is exactly
+   * the thing this arrangement exists to prevent.
+   */
+  const form = document.getElementById('place') as HTMLFormElement;
+  const errorEl = document.getElementById('error') as HTMLParagraphElement;
+  const noteEl = document.getElementById('payment-note') as HTMLParagraphElement;
+  const cardStep = document.getElementById('card-step') as HTMLDivElement;
+  const cardFields = document.getElementById('card-fields') as HTMLDivElement;
+  const sameBox = form.querySelector<HTMLInputElement>('[data-billing-same]')!;
+  const billing = form.querySelector<HTMLDivElement>('[data-billing-fields]')!;
+
+  sameBox.addEventListener('change', () => { billing.hidden = sameBox.checked; });
+
+  let clientType = 'custom_webhook';
+  let initParams: Record<string, string> = {};
+  let paymentIntentId: string | null = null;
+  let stripe: any = null;
+  let elements: any = null;
+  /** Stripe refuses a second confirm on a paid intent, and its complaint
+   *  about that would bury the real reason the order didn't go through —
+   *  a fraud hold, an expired rate. Confirm the card once. */
+  let cardPaid = false;
+
+  function showError(message: string, code?: string) {
+    errorEl.textContent = message;
+    errorEl.style.display = 'block';
+    // The gates are server-side, so these can fire even when the page
+    // believed everything was in order. Send the shopper to the step that
+    // fixes it instead of leaving them on a button that won't work.
+    if (code === 'PHONE_VERIFICATION_REQUIRED') {
+      setTimeout(() => (location.href = '/checkout/identify'), 1500);
+    } else if (code === 'ADDRESS_UNDELIVERABLE' || code === 'SHIPPING_ADDRESS_BLOCKED') {
+      setTimeout(() => (location.href = '/checkout/address'), 1500);
+    }
+  }
+
+  /** Load a gateway script once, and resolve when it's usable. */
+  function loadScript(src: string): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
+      if (existing) {
+        if (existing.dataset.loaded) resolve();
+        else existing.addEventListener('load', () => resolve());
+        return;
+      }
+      const el = document.createElement('script');
+      el.src = src;
+      el.async = true;
+      el.onload = () => { el.dataset.loaded = 'yes'; resolve(); };
+      el.onerror = () => reject(new Error('Could not reach the payment provider.'));
+      document.head.appendChild(el);
+    });
+  }
+
+  /** Open (or re-open, around a token) the payment session. */
+  async function openPaymentSession(opaque?: { descriptor: string; value: string }) {
+    const res = await fetch('/api/checkout/payment-intent', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(
+        opaque ? { opaqueDataDescriptor: opaque.descriptor, opaqueDataValue: opaque.value } : {}
+      ),
+    });
+    const body = await res.json();
+    if (!res.ok) {
+      showError(body.error ?? 'Payment could not be started.', body.code);
+      return null;
+    }
+    return body as {
+      paymentIntentId: string;
+      clientSecret: string | null;
+      clientConfig: { clientType: string; publishableKey?: string; sdkUrl?: string; initParams?: Record<string, string> };
+    };
+  }
+
+  /** Billing details for Stripe, from the same checkbox the order uses. */
+  function billingDetails() {
+    const ship = JSON.parse(form.dataset.ship ?? '{}');
+    const value = (name: string) => (form.elements.namedItem(name) as HTMLInputElement)?.value ?? '';
+    if (sameBox.checked || !value('billLine1')) {
+      return {
+        name: ship.name,
+        address: {
+          line1: ship.line1,
+          line2: ship.line2 || null,
+          city: ship.city,
+          state: ship.state,
+          postal_code: ship.postalCode,
+          country: ship.country,
+        },
+      };
+    }
+    return {
+      name: `${value('billFirstName')} ${value('billLastName')}`.trim(),
+      address: {
+        line1: value('billLine1'),
+        line2: value('billLine2') || null,
+        city: value('billCity'),
+        state: value('billState').toUpperCase(),
+        postal_code: value('billPostalCode'),
+        country: ship.country ?? 'US',
+      },
+    };
+  }
+
+  /**
+   * Hand the card to Authorize.net and get the opaque pair back. Their
+   * callback isn't a promise, so it's wrapped in one to keep the submit
+   * handler linear.
+   */
+  function tokenizeCard(): Promise<{ descriptor: string; value: string }> {
+    return new Promise((resolve, reject) => {
+      const Accept = (window as any).Accept;
+      if (!Accept) return reject(new Error('Payment library did not load. Reload and try again.'));
+      const field = (id: string) => (document.getElementById(id) as HTMLInputElement).value.trim();
+      const year = field('cc-year');
+      Accept.dispatchData(
+        {
+          authData: { clientKey: initParams.clientKey, apiLoginID: initParams.apiLoginId },
+          cardData: {
+            cardNumber: field('cc-number').replace(/\s/g, ''),
+            month: field('cc-month').padStart(2, '0'),
+            year: year.length === 2 ? `20${year}` : year,
+            cardCode: field('cc-cvv'),
+          },
+        },
+        (response: any) => {
+          if (response.messages.resultCode === 'Error') {
+            // Their messages are shopper-readable ("The credit card number is
+            // invalid."), so they're shown rather than swallowed.
+            reject(new Error(response.messages.message.map((m: any) => m.text).join(' ')));
+            return;
+          }
+          resolve({
+            descriptor: response.opaqueData.dataDescriptor,
+            value: response.opaqueData.dataValue,
+          });
+        }
+      );
+    });
+  }
+
+  /** Ask the server what to mount, then mount it. */
+  async function setupPayment() {
+    // A shopper the phone gate is holding can't open a payment session — the
+    // server would refuse. Nothing to load until they go back and verify.
+    if (form.dataset.gated) { noteEl.textContent = ''; return; }
+
+    const session = await openPaymentSession();
+    if (!session) { noteEl.textContent = ''; return; }
+
+    paymentIntentId = session.paymentIntentId;
+    clientType = session.clientConfig?.clientType ?? 'custom_webhook';
+    initParams = session.clientConfig?.initParams ?? {};
+
+    try {
+      if (clientType === 'stripe_elements' && session.clientSecret) {
+        await loadScript(session.clientConfig.sdkUrl ?? 'https://js.stripe.com/v3/');
+        stripe = (window as any).Stripe(session.clientConfig.publishableKey);
+        elements = stripe.elements({ clientSecret: session.clientSecret });
+        // Name and address are opted out because this page already asks for
+        // them — collecting them twice, differently, is how the two answers
+        // end up disagreeing. Opting out is a CONTRACT: whatever is set to
+        // 'never' must be supplied at confirm time, which is why the opt-out
+        // is field-by-field rather than a blanket 'never' (that would also
+        // put email and phone on the hook, and a phone-only shopper has no
+        // email to give).
+        elements
+          .create('payment', {
+            fields: { billingDetails: { name: 'never', address: 'never' } },
+          })
+          .mount('#card-mount');
+        cardStep.hidden = false;
+        noteEl.textContent = 'Card details are handled by Stripe.';
+      } else if (clientType === 'hosted_fields') {
+        // sdkUrl carries the store's ENVIRONMENT — the sandbox and production
+        // Accept.js live at different hosts, and a sandbox script cannot
+        // tokenize for a live account.
+        await loadScript(session.clientConfig.sdkUrl ?? 'https://js.authorize.net/v1/Accept.js');
+        cardStep.hidden = false;
+        cardFields.hidden = false;
+        noteEl.textContent = 'Card details go straight to Authorize.net.';
+      } else {
+        noteEl.textContent = 'Developer mode: no card required, nothing is charged.';
+      }
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Payment could not be loaded.');
+    }
+  }
+
+  async function placeOrder() {
+    const payload = Object.fromEntries(new FormData(form) as any);
+    const res = await fetch('/api/checkout/place-order', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, paymentIntentId }),
+    });
+    const body = await res.json();
+    if (res.ok) { location.href = `/order/${body.order.orderNumber}`; return; }
+    showError(body.error ?? 'Something went wrong.', body.code);
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Placing order…';
+    errorEl.style.display = 'none';
+
+    try {
+      if (clientType === 'stripe_elements' && !cardPaid) {
+        // The money moves HERE. `redirect: 'if_required'` keeps 3-D Secure
+        // possible without sending everyone through a redirect they don't
+        // need; on success the intent is already paid and confirm just
+        // records it.
+        const { error } = await stripe.confirmPayment({
+          elements,
+          redirect: 'if_required',
+          confirmParams: { payment_method_data: { billing_details: billingDetails() } },
+        });
+        if (error) throw new Error(error.message ?? 'Your card was declined.');
+        cardPaid = true;
+      } else if (clientType === 'hosted_fields' && !cardPaid) {
+        const opaque = await tokenizeCard();
+        const session = await openPaymentSession(opaque);
+        if (!session) { btn.disabled = false; btn.textContent = label; return; }
+        paymentIntentId = session.paymentIntentId;
+        cardPaid = true;
+      }
+      await placeOrder();
+    } catch (err) {
+      showError(err instanceof Error ? err.message : 'Something went wrong.');
+    }
+    btn.disabled = false;
+    btn.textContent = label;
+  });
+
+  void setupPayment();
+</script>

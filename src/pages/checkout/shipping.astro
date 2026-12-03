@@ -1,0 +1,150 @@
+---
+import Layout from '../../components/Layout.astro';
+import CheckoutSteps from '../../components/CheckoutSteps.astro';
+import { loadCheckout } from '../../lib/checkout-flow';
+import { activeCustomerToken } from '../../lib/session';
+import { neuron } from '../../lib/neuron';
+import { formatMoney } from '../../lib/cart';
+
+export const prerender = false;
+
+const state = await loadCheckout(Astro.cookies);
+if (!state) return Astro.redirect('/cart');
+if (state.step === 'identify') return Astro.redirect('/checkout/identify');
+if (state.step === 'address') return Astro.redirect('/checkout/address');
+
+/**
+ * Rates are fetched HERE, on the server, at render time — not stashed from
+ * an earlier step. They depend on the address, they expire, and a carrier
+ * can change its mind; a rate shown from a cache is a price you might not
+ * honour.
+ */
+let rates: Awaited<ReturnType<typeof neuron.checkout.getShippingRates>>['rates'] = [];
+let pendingQuote = false;
+let ratesError = '';
+try {
+  const token = await activeCustomerToken(Astro.cookies);
+  const result = await neuron.checkout.getShippingRates(
+    state.cart.id,
+    token ? { customerToken: token } : undefined
+  );
+  rates = result.rates;
+  // Freight that needs a human. The order can't complete today, and saying
+  // so is better than an empty list that reads as a bug.
+  pendingQuote = !!result.pendingQuote;
+} catch (err) {
+  ratesError = err instanceof Error ? err.message : 'Could not load delivery options.';
+}
+
+const selected = state.cart.shippingRateId;
+---
+
+<Layout title="Delivery" cart={state.cart}>
+  <CheckoutSteps current="shipping" />
+
+  <div style="display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <div class="card">
+      <h1 style="font-size:20px;margin:0 0 4px">How should we send it?</h1>
+      <p class="muted" style="font-size:14px;margin:0 0 20px">
+        {`To ${state.cart.shippingAddress?.city}, ${state.cart.shippingAddress?.state} ${state.cart.shippingAddress?.postalCode}.`}
+        <a href="/checkout/address" style="margin-left:6px">Change</a>
+      </p>
+
+      {pendingQuote && (
+        <p class="muted" style="font-size:14px">
+          This order needs a freight quote from our team. We'll be in touch with a
+          price — nothing has been charged.
+        </p>
+      )}
+
+      {ratesError && <p role="alert" style="color:#c0392b;font-size:14px;margin:0 0 12px">{ratesError}</p>}
+
+      {!pendingQuote && rates.length === 0 && !ratesError && (
+        <p class="muted" style="font-size:14px">
+          No delivery options came back for that address.
+          <a href="/checkout/address">Check the address</a> and try again.
+        </p>
+      )}
+
+      {rates.length > 0 && (
+        <form id="shipping" style="display:grid;gap:10px">
+          {rates.map((rate, i) => (
+            <label
+              style="display:flex;gap:12px;align-items:flex-start;border:1px solid var(--line);border-radius:8px;padding:12px;cursor:pointer"
+            >
+              <input
+                type="radio"
+                name="rateId"
+                value={rate.id}
+                checked={selected ? rate.id === selected : i === 0}
+                data-name={rate.name}
+                data-amount={rate.amount}
+                style="margin-top:3px"
+              />
+              <span style="flex:1">
+                <strong style="display:block">{rate.name}</strong>
+                {(rate.carrier || rate.estimatedDays) && (
+                  <span class="muted" style="font-size:13px">
+                    {rate.carrier}
+                    {rate.carrier && rate.estimatedDays ? ' · ' : ''}
+                    {rate.estimatedDays ? `${rate.estimatedDays} business days` : ''}
+                  </span>
+                )}
+              </span>
+              <strong>{rate.amount === 0 ? 'Free' : formatMoney(rate.amount)}</strong>
+            </label>
+          ))}
+          <button class="btn" type="submit" style="margin-top:6px">Continue to review</button>
+          <p id="error" role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+        </form>
+      )}
+    </div>
+
+    <div class="card" style="height:fit-content">
+      <h2 style="font-size:16px;margin:0 0 12px">Order summary</h2>
+      {state.cart.items.map((item) => (
+        <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px">
+          <span>{item.name} × {item.quantity}</span>
+          <span>{formatMoney(item.unitPrice * item.quantity)}</span>
+        </div>
+      ))}
+      <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
+        <strong>Subtotal</strong>
+        <strong>{formatMoney(state.cart.subtotal)}</strong>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const form = document.getElementById('shipping') as HTMLFormElement | null;
+  const errorEl = document.getElementById('error') as HTMLParagraphElement | null;
+
+  form?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement;
+    const chosen = form.querySelector<HTMLInputElement>('input[name="rateId"]:checked');
+    if (!chosen) return;
+    btn.disabled = true;
+    if (errorEl) errorEl.style.display = 'none';
+
+    const res = await fetch('/api/checkout/shipping', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      // Name and amount travel with the id: the API records what the
+      // shopper was actually shown, not what a later lookup would say.
+      body: JSON.stringify({
+        rateId: chosen.value,
+        rateName: chosen.dataset.name,
+        amount: Number(chosen.dataset.amount),
+      }),
+    });
+    const body = await res.json();
+    if (res.ok) { location.href = '/checkout/review'; return; }
+    if (errorEl) {
+      errorEl.textContent = body.error ?? 'That delivery option is no longer available.';
+      errorEl.style.display = 'block';
+    }
+    btn.disabled = false;
+  });
+</script>

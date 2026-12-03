@@ -1,0 +1,15 @@
+{
+  "name": "neuron-store",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview"
+  },
+  "dependencies": {
+    "@astrojs/node": "^11.1.2",
+    "@neuron-cart/sdk": "^0.9.0",
+    "astro": "^7.2.2"
+  }
+}

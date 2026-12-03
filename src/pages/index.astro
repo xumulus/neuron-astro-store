@@ -1,0 +1,74 @@
+---
+import Layout from '../components/Layout.astro';
+import { PRODUCTS } from '../lib/catalog';
+import { getCart, formatMoney } from '../lib/cart';
+
+export const prerender = false;
+
+const cart = await getCart(Astro.cookies);
+---
+
+<Layout title="Neuron Store" cart={cart}>
+  <h1 style="margin:0 0 8px">Shop</h1>
+  <p class="muted" style="margin:0 0 32px">
+    Edit <code>src/lib/catalog.ts</code> to make this your catalog.
+  </p>
+
+  {/* Errors land here rather than only on the button: "Error" tells you
+      nothing, and the API's refusal usually names the exact problem. */}
+  <p id="shop-status" role="alert" style="display:none;margin:0 0 16px;color:#c0392b;font-size:14px"></p>
+
+  <div style="display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
+    {PRODUCTS.map((p) => (
+      <div class="card">
+        {/* The product page is prerendered, so this link costs nothing to
+            follow — it's static HTML off the CDN. */}
+        <a href={`/product/${p.sku}`} style="text-decoration:none;display:block">
+          <div style="font-size:40px">{p.emoji}</div>
+          <h2 style="font-size:18px;margin:10px 0 4px">{p.name}</h2>
+        </a>
+        <p class="muted" style="margin:0 0 12px;font-size:14px">{p.blurb}</p>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px">
+          <strong>{formatMoney(p.priceCents)}</strong>
+          <button class="btn" data-add data-sku={p.sku}>Add</button>
+        </div>
+      </div>
+    ))}
+  </div>
+</Layout>
+
+<script>
+  // The browser sends a SKU only — the server looks up the price. Never
+  // trust the client with money, even in developer mode.
+  document.querySelectorAll<HTMLButtonElement>('[data-add]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      btn.disabled = true;
+      const original = btn.textContent;
+      try {
+        const res = await fetch('/api/cart/items', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sku: btn.dataset.sku, quantity: 1 }),
+        });
+        const status = document.getElementById('shop-status')!;
+        btn.textContent = res.ok ? 'Added ✓' : 'Error';
+        if (res.ok) {
+          status.style.display = 'none';
+          // The route hands back the updated cart; tell the header so the
+          // count moves without a reload. Layout.astro listens for this.
+          const { cart } = await res.json();
+          document.dispatchEvent(new CustomEvent('cart:updated', { detail: cart }));
+        } else {
+          const body = await res.json().catch(() => ({}));
+          status.textContent = body.error ?? 'Could not add that item.';
+          status.style.display = 'block';
+        }
+      } finally {
+        setTimeout(() => {
+          btn.textContent = original;
+          btn.disabled = false;
+        }, 900);
+      }
+    });
+  });
+</script>

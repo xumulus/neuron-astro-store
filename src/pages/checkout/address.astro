@@ -1,0 +1,405 @@
+---
+import Layout from '../../components/Layout.astro';
+import CheckoutSteps from '../../components/CheckoutSteps.astro';
+import { loadCheckout } from '../../lib/checkout-flow';
+import { formatMoney } from '../../lib/cart';
+import { neuron } from '../../lib/neuron';
+
+export const prerender = false;
+
+const state = await loadCheckout(Astro.cookies);
+if (!state) return Astro.redirect('/cart');
+// Arriving early (a bookmark, a back button) sends you where you belong.
+if (state.step === 'identify') return Astro.redirect('/checkout/identify');
+
+/**
+ * Type-ahead is the store's choice, published on /v1/config. `none` — the
+ * default — means a plain input, so the field degrades to exactly what it
+ * was before rather than to something broken.
+ *
+ * The keys here are BROWSER keys, published for this purpose; the tenant API
+ * key is a different credential and stays on the server.
+ */
+let addressConfig: {
+  addressProvider: 'none' | 'google' | 'mapbox' | 'photon';
+  googlePlacesApiKey: string | null;
+  mapboxApiKey: string | null;
+} = { addressProvider: 'none', googlePlacesApiKey: null, mapboxApiKey: null };
+
+/**
+ * What the store wants done with a verification verdict, and where it
+ * ships. Both come from admin, so neither is a decision this file makes.
+ *
+ * `off` is also the fallback: a config hiccup must not turn into a checkout
+ * that refuses addresses, and `block` is enforced server-side regardless —
+ * the worst case is a shopper who learns three steps later instead of here.
+ */
+let verificationMode: 'off' | 'modal' | 'warn' | 'block' = 'off';
+let countries: string[] = ['US'];
+try {
+  const config = await neuron.getConfig();
+  addressConfig = {
+    addressProvider: config.addressProvider ?? 'none',
+    googlePlacesApiKey: config.googlePlacesApiKey ?? null,
+    mapboxApiKey: config.mapboxApiKey ?? null,
+  };
+  verificationMode = config.addressVerificationEnabled
+    ? config.addressVerificationMode ?? 'off'
+    : 'off';
+  if (config.allowedCountries?.length) countries = config.allowedCountries;
+} catch {
+  // Leave it off — a config hiccup shouldn't cost the shopper the form.
+}
+
+const a = state.cart.shippingAddress;
+const name = [state.customer?.firstName, state.customer?.lastName].filter(Boolean).join(' ');
+---
+
+<Layout title="Shipping address" cart={state.cart}>
+  <CheckoutSteps current="address" />
+
+  <div style="display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <form id="address" class="card" style="display:grid;gap:14px">
+      <h1 style="font-size:20px;margin:0">Where's it going?</h1>
+
+      <div style="display:grid;gap:14px;grid-template-columns:1fr 1fr">
+        <label>First name<input name="firstName" required value={a?.firstName ?? state.customer?.firstName ?? ''} /></label>
+        <label>Last name<input name="lastName" required value={a?.lastName ?? state.customer?.lastName ?? ''} /></label>
+      </div>
+      <div style="position:relative">
+        <label>
+          Address
+          <input
+            name="line1"
+            required
+            autocomplete="address-line1"
+            value={a?.line1 ?? ''}
+            role="combobox"
+            aria-expanded="false"
+            aria-controls="address-suggestions"
+            aria-autocomplete="list"
+            data-line1
+          />
+        </label>
+        {/* Populated by the provider the store configured. Stays empty — and
+            invisible — when there isn't one, which is the default. */}
+        <ul
+          id="address-suggestions"
+          role="listbox"
+          hidden
+          data-suggestions
+          style="position:absolute;z-index:20;left:0;right:0;margin:4px 0 0;padding:4px;list-style:none;background:var(--bg);border:1px solid var(--line);border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:260px;overflow:auto"
+        ></ul>
+      </div>
+      <label>Apartment, suite, etc. <span class="muted">(optional)</span>
+        <input name="line2" autocomplete="address-line2" value={a?.line2 ?? ''} />
+      </label>
+      <div style="display:grid;gap:14px;grid-template-columns:2fr 1fr 1fr">
+        <label>City<input name="city" required autocomplete="address-level2" value={a?.city ?? ''} /></label>
+        <label>State<input name="state" required maxlength="2" autocomplete="address-level1" value={a?.state ?? ''} /></label>
+        <label>ZIP<input name="postalCode" required autocomplete="postal-code" value={a?.postalCode ?? ''} /></label>
+      </div>
+
+      {/* One country is the common case and doesn't deserve a dropdown with
+          a single option in it — but it still has to be SENT, because it is
+          only 'US' by coincidence of this store's settings. */}
+      {countries.length > 1 ? (
+        <label>Country
+          <select name="country" required>
+            {countries.map((code) => (
+              <option value={code} selected={(a?.country ?? countries[0]) === code}>{code}</option>
+            ))}
+          </select>
+        </label>
+      ) : (
+        <input type="hidden" name="country" value={countries[0]} />
+      )}
+
+      {/* A shopper who identified by email still needs a number the carrier
+          can call — asked here rather than at identify, where it would have
+          competed with the one field that step is about. */}
+      {!state.contact.phone && (
+        <label>Phone <span class="muted">(for delivery questions)</span>
+          <input name="phone" type="tel" autocomplete="tel" />
+        </label>
+      )}
+
+      <button class="btn" type="submit">Continue to delivery</button>
+      <p id="error" role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+    </form>
+
+    {/* The store's verification provider had something to say. Rendered as a
+        dialog under `modal` and as an inline notice under `warn`; the only
+        difference is whether it interrupts. */}
+    <dialog id="verify" style="border:1px solid var(--line);border-radius:12px;padding:20px;max-width:420px">
+      <h2 style="font-size:16px;margin:0 0 8px" data-verify-title></h2>
+      <p class="muted" style="font-size:13px;margin:0 0 12px" data-verify-note></p>
+      <div style="display:grid;gap:8px;font-size:14px">
+        <label style="display:flex;gap:8px;align-items:flex-start">
+          <input type="radio" name="pick" value="suggested" checked />
+          <span><strong>Suggested</strong><br /><span data-verify-suggested></span></span>
+        </label>
+        <label style="display:flex;gap:8px;align-items:flex-start">
+          <input type="radio" name="pick" value="typed" />
+          <span><strong>What you typed</strong><br /><span data-verify-typed></span></span>
+        </label>
+      </div>
+      <div style="display:flex;gap:8px;margin-top:16px">
+        <button class="btn" type="button" data-verify-accept>Use this address</button>
+        <button type="button" data-verify-cancel style="background:none;border:0;cursor:pointer" class="muted">Edit it</button>
+      </div>
+    </dialog>
+
+    <div class="card" style="height:fit-content">
+      <h2 style="font-size:16px;margin:0 0 12px">Order summary</h2>
+      <p class="muted" style="font-size:13px;margin:0 0 12px">
+        {name || state.contact.phone || state.contact.email}
+      </p>
+      {state.cart.items.map((item) => (
+        <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px">
+          <span>{item.name} × {item.quantity}</span>
+          <span>{formatMoney(item.unitPrice * item.quantity)}</span>
+        </div>
+      ))}
+      <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
+        <strong>Subtotal</strong>
+        <strong>{formatMoney(state.cart.subtotal)}</strong>
+      </div>
+    </div>
+  </div>
+</Layout>
+
+<script define:vars={{ addressConfig, verificationMode }}>
+  // Handed down from the frontmatter rather than re-fetched: the page
+  // already asked the API, and asking twice would cost a round trip before
+  // the shopper can type.
+  window.__addressConfig = addressConfig;
+  window.__verificationMode = verificationMode;
+</script>
+
+<script>
+  import { suggest, toStateCode, type Suggestion } from '../../lib/address-suggest';
+
+  const form = document.getElementById('address') as HTMLFormElement;
+  const errorEl = document.getElementById('error') as HTMLParagraphElement;
+
+  // ── Type-ahead ──────────────────────────────────────────
+  const line1 = form.querySelector<HTMLInputElement>('[data-line1]')!;
+  const list = form.querySelector<HTMLUListElement>('[data-suggestions]')!;
+  const config = (window as any).__addressConfig ?? { addressProvider: 'none' };
+  let suggestions: Suggestion[] = [];
+  let active = -1;
+  let inFlight: AbortController | undefined;
+  let debounce: ReturnType<typeof setTimeout>;
+
+  const close = () => {
+    list.hidden = true;
+    list.innerHTML = '';
+    line1.setAttribute('aria-expanded', 'false');
+    active = -1;
+  };
+
+  /** Fill the rest of the form from a chosen suggestion. */
+  const apply = (s: Suggestion) => {
+    line1.value = s.line1;
+    // Overwrite unconditionally, blanks included. Skipping empties looks
+    // considerate and isn't: pick one suggestion, then another that carries
+    // no postcode, and the first one's ZIP stays behind — a plausible,
+    // wrong address nobody typed. The fields are required, so a cleared one
+    // asks for itself.
+    const set = (name: string, value: string) => {
+      const el = form.querySelector<HTMLInputElement>(`[name="${name}"]`);
+      if (el) el.value = value;
+    };
+    set('city', s.city);
+    set('state', toStateCode(s.state));
+    set('postalCode', s.postalCode);
+    close();
+    form.querySelector<HTMLInputElement>('[name="line2"]')?.focus();
+  };
+
+  const render = () => {
+    list.innerHTML = '';
+    suggestions.forEach((s, i) => {
+      const li = document.createElement('li');
+      li.role = 'option';
+      li.ariaSelected = String(i === active);
+      li.style.cssText = `padding:9px 10px;border-radius:7px;cursor:pointer;font-size:14px;${
+        i === active ? 'background:color-mix(in srgb, var(--accent) 12%, transparent)' : ''
+      }`;
+      li.innerHTML = `<strong style="font-weight:600">${s.label}</strong><br><span class="muted" style="font-size:13px">${s.sublabel}</span>`;
+      // mousedown, not click: blur fires first on click and would close the
+      // list out from under the pointer.
+      li.addEventListener('mousedown', (e) => { e.preventDefault(); apply(s); });
+      list.appendChild(li);
+    });
+    list.hidden = suggestions.length === 0;
+    line1.setAttribute('aria-expanded', String(suggestions.length > 0));
+  };
+
+  if (config.addressProvider && config.addressProvider !== 'none') {
+    line1.addEventListener('input', () => {
+      clearTimeout(debounce);
+      // Every keystroke is a request to somebody else's rate limit.
+      debounce = setTimeout(async () => {
+        inFlight?.abort();
+        inFlight = new AbortController();
+        suggestions = await suggest(config, line1.value, inFlight.signal);
+        active = -1;
+        render();
+      }, 220);
+    });
+
+    line1.addEventListener('keydown', (e) => {
+      if (list.hidden) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        active = (active + (e.key === 'ArrowDown' ? 1 : -1) + suggestions.length) % suggestions.length;
+        render();
+      } else if (e.key === 'Enter' && active >= 0) {
+        // Only swallow Enter when a suggestion is highlighted — otherwise it
+        // still submits the form, which is what Enter is for.
+        e.preventDefault();
+        apply(suggestions[active]);
+      } else if (e.key === 'Escape') {
+        close();
+      }
+    });
+
+    line1.addEventListener('blur', () => setTimeout(close, 120));
+  }
+
+  // ── Verification ────────────────────────────────────────
+  /**
+   * What the store does with a verdict. The mode is the store's, the
+   * enforcement is the server's: `block` is refused at the pay button
+   * whatever this page decides, so everything here is about telling the
+   * shopper EARLY, while they are still looking at the field.
+   *
+   *   off   — don't ask. The provider costs money per lookup.
+   *   warn  — say something, never stand in the way.
+   *   modal — interrupt for a correction, because a corrected address the
+   *           shopper never saw is a package sent somewhere they didn't ask.
+   *   block — an undeliverable address stops here.
+   */
+  const mode = (window as any).__verificationMode ?? 'off';
+  const dialog = document.getElementById('verify') as HTMLDialogElement;
+
+  type Verdict = {
+    status: 'verified' | 'corrected' | 'invalid' | 'unverified';
+    suggested?: Record<string, string>;
+    reasons?: string[];
+  };
+
+  const readForm = () => Object.fromEntries(new FormData(form) as any) as Record<string, string>;
+  const oneLine = (v: Record<string, string>) =>
+    `${v.line1}${v.line2 ? `, ${v.line2}` : ''}, ${v.city}, ${v.state} ${v.postalCode}`;
+
+  /** Write a suggestion back into the fields, so what's on screen is what's sent. */
+  function applySuggestion(sug: Record<string, string>) {
+    for (const key of ['line1', 'line2', 'city', 'state', 'postalCode'] as const) {
+      const input = form.elements.namedItem(key) as HTMLInputElement | null;
+      if (input && sug[key] !== undefined) input.value = sug[key] ?? '';
+    }
+  }
+
+  /** Resolves true when the shopper is happy to continue. */
+  function offerCorrection(verdict: Verdict): Promise<boolean> {
+    const sug = verdict.suggested;
+    if (!sug) return Promise.resolve(true);
+
+    if (mode === 'warn') {
+      // A warning that blocks nothing still has to be actionable, so it
+      // stays on screen with the correction one click away.
+      errorEl.style.color = 'inherit';
+      errorEl.textContent = `We'd send this to ${oneLine(sug as any)}.`;
+      errorEl.style.display = 'block';
+      applySuggestion(sug as any);
+      return Promise.resolve(true);
+    }
+
+    const typed = readForm();
+    dialog.querySelector('[data-verify-title]')!.textContent = 'Check this address';
+    dialog.querySelector('[data-verify-note]')!.textContent =
+      'The postal service suggests a small correction.';
+    dialog.querySelector('[data-verify-suggested]')!.textContent = oneLine(sug as any);
+    dialog.querySelector('[data-verify-typed]')!.textContent = oneLine(typed);
+
+    return new Promise((resolve) => {
+      const accept = dialog.querySelector('[data-verify-accept]') as HTMLButtonElement;
+      const cancel = dialog.querySelector('[data-verify-cancel]') as HTMLButtonElement;
+      const done = (go: boolean) => {
+        dialog.close();
+        accept.onclick = null;
+        cancel.onclick = null;
+        resolve(go);
+      };
+      accept.onclick = () => {
+        const picked = dialog.querySelector<HTMLInputElement>('input[name="pick"]:checked')?.value;
+        if (picked === 'suggested') applySuggestion(sug as any);
+        done(true);
+      };
+      // "Edit it" returns them to the form rather than continuing — the
+      // point of interrupting was that something looked wrong.
+      cancel.onclick = () => done(false);
+      dialog.showModal();
+    });
+  }
+
+  /** Save the address as it currently stands. */
+  async function save() {
+    const res = await fetch('/api/checkout/address', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(readForm()),
+    });
+    return { ok: res.ok, body: await res.json() };
+  }
+
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type="submit"]') as HTMLButtonElement;
+    btn.disabled = true;
+    errorEl.style.display = 'none';
+    errorEl.style.color = '#c0392b';
+
+    const fail = (message: string) => {
+      errorEl.textContent = message;
+      errorEl.style.display = 'block';
+      btn.disabled = false;
+    };
+
+    let saved = await save();
+    if (!saved.ok) return fail(saved.body.error ?? 'That address was refused.');
+
+    if (mode !== 'off') {
+      // Verified against the address as SAVED, which is also what caches the
+      // verdict on the cart for the gates downstream.
+      const verdict: Verdict = await fetch('/api/checkout/verify-address', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(readForm()),
+      })
+        .then((r) => r.json())
+        .catch(() => ({ status: 'unverified' as const }));
+
+      if (verdict.status === 'invalid') {
+        const why = verdict.reasons?.join(' ') ?? '';
+        if (mode === 'block') {
+          return fail(`We can't deliver to that address. ${why}`.trim());
+        }
+        errorEl.textContent = `We couldn't confirm that address is deliverable. ${why}`.trim();
+        errorEl.style.display = 'block';
+      } else if (verdict.status === 'corrected') {
+        const go = await offerCorrection(verdict);
+        if (!go) { btn.disabled = false; return; }
+        // The fields may have changed under the shopper's answer, so what's
+        // stored has to be re-stated before moving on.
+        saved = await save();
+        if (!saved.ok) return fail(saved.body.error ?? 'That address was refused.');
+      }
+    }
+
+    location.href = '/checkout/shipping';
+  });
+</script>

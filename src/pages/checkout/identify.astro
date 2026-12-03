@@ -1,0 +1,242 @@
+---
+import { SMS_DISCLOSURE } from '@neuron-cart/sdk';
+import Layout from '../../components/Layout.astro';
+import CheckoutSteps from '../../components/CheckoutSteps.astro';
+import { loadCheckout, getStorePolicy, STEPS } from '../../lib/checkout-flow';
+import { formatMoney } from '../../lib/cart';
+
+export const prerender = false;
+
+const state = await loadCheckout(Astro.cookies);
+if (!state) return Astro.redirect('/cart');
+
+// Already known? Don't make them prove it again — show who we think they
+// are with a way out. A returning shopper's whole checkout is two taps.
+const known = state.customer ?? null;
+const { policy, otpEnabled, turnstileSiteKey } = await getStorePolicy();
+
+/**
+ * Can this store take a phone number as the whole identity?
+ *
+ * Only if it can send a code. Without that, a phone is a string somebody
+ * typed — it identifies nobody, and `confirm` would refuse the order for
+ * want of an email. So when OTP is unavailable the field still accepts a
+ * phone, and we ask for an email alongside it.
+ */
+const canVerify = otpEnabled && policy !== 'off';
+const phoneOnly = policy === 'required';
+---
+
+<Layout title="Checkout" cart={state.cart}>
+  <CheckoutSteps current="identify" />
+
+  <div style="display:grid;gap:24px;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))">
+    <div class="card">
+      {known ? (
+        <>
+          <h1 style="font-size:20px;margin:0 0 4px">Welcome back</h1>
+          <p class="muted" style="margin:0 0 20px;font-size:14px">
+            Continuing as <strong>{known.phone ?? known.email}</strong>
+            {known.phoneVerifiedAt && ' — phone already verified'}.
+          </p>
+          <form method="POST" action="/api/checkout/identify">
+            <input type="hidden" name="action" value="continue" />
+            <button class="btn" style="width:100%" type="submit">Continue</button>
+          </form>
+          <form method="POST" action="/api/checkout/identify" style="margin-top:10px">
+            <input type="hidden" name="action" value="switch" />
+            <button
+              type="submit"
+              class="muted"
+              style="background:none;border:0;padding:0;font-size:13px;text-decoration:underline;cursor:pointer"
+            >
+              Not you? Use a different number
+            </button>
+          </form>
+        </>
+      ) : (
+        <>
+          <h1 style="font-size:20px;margin:0 0 4px">
+            {phoneOnly ? 'Enter your phone number' : "What's your phone number?"}
+          </h1>
+          <p class="muted" style="margin:0 0 20px;font-size:14px">
+            {phoneOnly
+              ? 'This store texts a code to confirm every order.'
+              : canVerify
+                ? "We'll text you a code. Prefer email? Type that instead."
+                : 'Or an email address — either works.'}
+          </p>
+
+          <form id="identify" style="display:grid;gap:12px">
+            <label>
+              {phoneOnly ? 'Phone' : 'Phone or email'}
+              <input
+                name="identifier"
+                type={phoneOnly ? 'tel' : 'text'}
+                autocomplete={phoneOnly ? 'tel' : 'username'}
+                required
+                autofocus
+                placeholder={phoneOnly ? '+1 702 555 0100' : '+1 702 555 0100  ·  you@example.com'}
+              />
+            </label>
+
+            {/* Shown only when the typed value looks like a phone AND this
+                store can't send a code — then an email is still needed for
+                the receipt, and pretending otherwise fails at confirm. */}
+            <label data-email-fallback hidden>
+              Email (for your receipt)
+              <input name="fallbackEmail" type="email" />
+            </label>
+
+            {/* The disclosure has to be on screen BEFORE the number is
+                submitted, and it's passed to the API by key so the store's
+                consent log records this exact wording. */}
+            {canVerify && (
+              <p class="muted" style="font-size:12px;line-height:1.6;margin:0" data-disclosure>
+                {SMS_DISCLOSURE.OTP_CHECKOUT}
+              </p>
+            )}
+
+            {turnstileSiteKey && (
+              <>
+                <div class="cf-turnstile" data-sitekey={turnstileSiteKey} data-callback="onTurnstile"></div>
+                <script is:inline async defer src="https://challenges.cloudflare.com/turnstile/v0/api.js"></script>
+              </>
+            )}
+
+            <button class="btn" type="submit" data-submit>Continue</button>
+            <p id="error" role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+          </form>
+
+          {/* Revealed once a code is on its way. Kept in the same form so a
+              password manager and the OS autofill see one coherent flow. */}
+          <form id="verify" style="display:none;gap:12px;margin-top:4px">
+            <p class="muted" style="font-size:14px;margin:0">
+              Code sent to <strong data-sent-to></strong>.
+              <button
+                type="button"
+                data-resend
+                class="muted"
+                style="background:none;border:0;padding:0;font-size:13px;text-decoration:underline;cursor:pointer"
+              >Resend</button>
+            </p>
+            <label>
+              6-digit code
+              <input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required />
+            </label>
+            <button class="btn" type="submit">Verify and continue</button>
+            <p id="verify-error" role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+          </form>
+        </>
+      )}
+    </div>
+
+    <div class="card" style="height:fit-content">
+      <h2 style="font-size:16px;margin:0 0 12px">Order summary</h2>
+      {state.cart.items.map((item) => (
+        <div style="display:flex;justify-content:space-between;font-size:14px;margin-bottom:8px">
+          <span>{item.name} × {item.quantity}</span>
+          <span>{formatMoney(item.unitPrice * item.quantity)}</span>
+        </div>
+      ))}
+      <div style="display:flex;justify-content:space-between;border-top:1px solid var(--line);margin-top:12px;padding-top:12px">
+        <strong>Subtotal</strong>
+        <strong>{formatMoney(state.cart.subtotal)}</strong>
+      </div>
+      <p class="muted" style="font-size:13px;margin:12px 0 0">
+        Shipping and tax are calculated once we know where it's going.
+      </p>
+    </div>
+  </div>
+</Layout>
+
+<script>
+  const NEXT = '/checkout/address';
+  const form = document.getElementById('identify') as HTMLFormElement | null;
+
+  if (form) {
+    const verifyForm = document.getElementById('verify') as HTMLFormElement;
+    const idEl = form.querySelector<HTMLInputElement>('[name="identifier"]')!;
+    const fallbackWrap = form.querySelector<HTMLLabelElement>('[data-email-fallback]');
+    const errorEl = document.getElementById('error') as HTMLParagraphElement;
+    const verifyError = document.getElementById('verify-error') as HTMLParagraphElement;
+    const canVerify = !!document.querySelector('[data-disclosure]');
+
+    let turnstileToken: string | undefined;
+    (window as any).onTurnstile = (t: string) => { turnstileToken = t; };
+
+    // Same rule the server uses: an '@' means email, anything else is
+    // treated as a phone number. Deliberately loose — E.164 normalisation
+    // happens server-side, so "(702) 555-0100" is fine to type.
+    const looksLikeEmail = (v: string) => v.includes('@');
+
+    idEl.addEventListener('input', () => {
+      // An email is only demanded when a phone can't stand on its own.
+      if (fallbackWrap) fallbackWrap.hidden = canVerify || looksLikeEmail(idEl.value) || !idEl.value.trim();
+    });
+
+    const post = async (body: Record<string, unknown>) => {
+      const res = await fetch('/api/checkout/identify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      return { ok: res.ok, body: await res.json() };
+    };
+
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector<HTMLButtonElement>('[data-submit]')!;
+      btn.disabled = true;
+      errorEl.style.display = 'none';
+
+      const { ok, body } = await post({
+        action: 'start',
+        identifier: idEl.value.trim(),
+        fallbackEmail: form.querySelector<HTMLInputElement>('[name="fallbackEmail"]')?.value.trim(),
+        turnstileToken,
+      });
+      btn.disabled = false;
+
+      if (!ok) {
+        errorEl.textContent = body.error;
+        errorEl.style.display = 'block';
+        // The server asks for an email when a phone alone can't identify.
+        if (body.code === 'EMAIL_REQUIRED' && fallbackWrap) fallbackWrap.hidden = false;
+        return;
+      }
+      // Email path is done in one call; the phone path needs the code.
+      if (body.next === 'done') { location.href = NEXT; return; }
+
+      form.style.display = 'none';
+      verifyForm.style.display = 'grid';
+      verifyForm.querySelector('[data-sent-to]')!.textContent = body.phone;
+      verifyForm.querySelector<HTMLInputElement>('[name="code"]')!.focus();
+    });
+
+    verifyForm.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const btn = verifyForm.querySelector('button[type="submit"]') as HTMLButtonElement;
+      btn.disabled = true;
+      verifyError.style.display = 'none';
+      const { ok, body } = await post({
+        action: 'verify',
+        identifier: idEl.value.trim(),
+        code: verifyForm.querySelector<HTMLInputElement>('[name="code"]')!.value.trim(),
+      });
+      btn.disabled = false;
+      if (!ok) {
+        verifyError.textContent = body.error;
+        verifyError.style.display = 'block';
+        return;
+      }
+      location.href = NEXT;
+    });
+
+    verifyForm.querySelector('[data-resend]')!.addEventListener('click', async () => {
+      const { ok, body } = await post({ action: 'start', identifier: idEl.value.trim(), turnstileToken });
+      verifyError.textContent = ok ? 'New code sent.' : body.error;
+      verifyError.style.display = 'block';
+    });
+  }
+</script>

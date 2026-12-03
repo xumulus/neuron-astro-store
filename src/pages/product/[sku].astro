@@ -1,0 +1,155 @@
+---
+import Layout from '../../components/Layout.astro';
+import { PRODUCTS, findProduct } from '../../lib/catalog';
+import { formatMoney } from '../../lib/cart';
+
+/**
+ * Product page — the argument this starter exists to make.
+ *
+ * **The catalog is static. The cart is dynamic. Only the cart costs a
+ * request.** This page is built once, at deploy, and served from a CDN as
+ * plain HTML: no server render, no database, no API call in the critical
+ * path. Adding to cart is a single POST to your own route.
+ *
+ * That split is what a monolith can't give you — there, a product page and a
+ * cart are the same application, so the page pays the cart's latency on
+ * every view whether or not the visitor ever adds anything.
+ *
+ * The config is `output: 'server'`, so pages are server-rendered by DEFAULT
+ * and this one opts out. That's the reverse of the other pages, which carry
+ * `prerender = false` — they need request-time cookies. Without the line
+ * below this page would quietly SSR and the whole argument would be a lie
+ * you couldn't see.
+ */
+export const prerender = true;
+
+export function getStaticPaths() {
+  return PRODUCTS.map((p) => ({ params: { sku: p.sku } }));
+}
+
+const { sku } = Astro.params;
+const product = findProduct(sku!);
+
+// Only reachable if getStaticPaths and the catalog disagree — but a build
+// that silently emits a broken page is worse than one that stops.
+if (!product) {
+  throw new Error(`No product for SKU "${sku}" — getStaticPaths and PRODUCTS disagree.`);
+}
+
+const related = PRODUCTS.filter((p) => p.sku !== product.sku).slice(0, 3);
+
+// Stamped into the HTML at BUILD time. The page shows it next to a clock the
+// browser fills in on load, so the speed claim is demonstrated rather than
+// asserted: if the two differ, this HTML was built once and reused.
+const builtAt = new Date().toISOString();
+---
+
+<Layout title={`${product.name} — Neuron Store`} static>
+  <p style="margin:0 0 24px"><a href="/" class="muted" style="text-decoration:none">← Shop</a></p>
+
+  <div style="display:grid;gap:32px;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start">
+    <div class="card" style="display:grid;place-items:center;aspect-ratio:1;font-size:120px">
+      {product.emoji}
+    </div>
+
+    <div>
+      <h1 style="margin:0 0 8px;font-size:28px">{product.name}</h1>
+      <p class="muted" style="margin:0 0 20px">{product.blurb}</p>
+      <p style="font-size:24px;font-weight:700;margin:0 0 24px">{formatMoney(product.priceCents)}</p>
+
+      <div style="display:flex;gap:12px;align-items:center;margin-bottom:12px">
+        <label for="qty" class="muted" style="font-size:14px">Qty</label>
+        <input
+          id="qty"
+          type="number"
+          min="1"
+          value="1"
+          style="width:80px"
+        />
+      </div>
+
+      <button class="btn" style="width:100%" data-add data-sku={product.sku}>
+        Add to cart
+      </button>
+      <p class="muted" style="font-size:13px;margin:12px 0 0" data-add-status role="status"></p>
+    </div>
+  </div>
+
+  {/* The honesty panel. A demo that claims speed while server-rendering
+      everything is worse than no demo — so the page says exactly which half
+      is which, and proves the static half with a timestamp it cannot fake. */}
+  <div class="card" style="margin-top:40px;font-size:14px">
+    <strong>What just happened</strong>
+    <ul class="muted" style="margin:10px 0 0;padding-left:20px;line-height:1.7">
+      <li>
+        This page is <strong>prerendered</strong> — built
+        <time datetime={builtAt} data-built-at>{builtAt}</time>, served as static HTML.
+        Your browser loaded it now:
+        <time data-loaded-at>—</time>. Different times mean nothing rendered for you.
+      </li>
+      <li>
+        The cart count in the header is <strong>one</strong> request
+        (<code>GET /api/cart</code>) after the page is already on screen.
+      </li>
+      <li>
+        Adding to cart is <strong>one</strong> request to your own route — the
+        price is looked up server-side, never sent by the browser.
+      </li>
+    </ul>
+  </div>
+
+  {related.length > 0 && (
+    <>
+      <h2 style="font-size:18px;margin:40px 0 16px">More from the shop</h2>
+      <div style="display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(200px,1fr))">
+        {related.map((p) => (
+          <a href={`/product/${p.sku}`} class="card" style="text-decoration:none;display:block">
+            <div style="font-size:36px">{p.emoji}</div>
+            <div style="margin-top:8px;font-weight:600">{p.name}</div>
+            <div class="muted" style="font-size:14px">{formatMoney(p.priceCents)}</div>
+          </a>
+        ))}
+      </div>
+    </>
+  )}
+</Layout>
+
+<script>
+  // Fill in the load time so the build stamp above has something to be
+  // compared against. Deliberately client-side: it is the evidence.
+  const loaded = document.querySelector('[data-loaded-at]');
+  if (loaded) loaded.textContent = new Date().toISOString();
+
+  const btn = document.querySelector<HTMLButtonElement>('[data-add]');
+  const qty = document.querySelector<HTMLInputElement>('#qty');
+  const status = document.querySelector<HTMLParagraphElement>('[data-add-status]');
+
+  btn?.addEventListener('click', async () => {
+    btn.disabled = true;
+    if (status) status.textContent = '';
+    try {
+      const res = await fetch('/api/cart/items', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sku: btn.dataset.sku,
+          quantity: Math.max(1, Number(qty?.value) || 1),
+        }),
+      });
+      if (!res.ok) {
+        // Say what the server said. A webhook that rejected the SKU has a
+        // reason, and hiding it behind "try again" sends you to the network
+        // tab to find out what the page already knew.
+        const body = await res.json().catch(() => ({}));
+        if (status) status.textContent = body.error ?? 'Could not add that — try again.';
+        return;
+      }
+      // The route hands back the updated cart; the header listens for this.
+      const { cart } = await res.json();
+      document.dispatchEvent(new CustomEvent('cart:updated', { detail: cart }));
+      if (status) status.innerHTML = 'Added ✓ &nbsp;<a href="/cart">View cart</a>';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+</script>

@@ -1,0 +1,184 @@
+---
+import type { Cart } from '@neuron-cart/sdk';
+import { neuron, isSharedDemo, SIGNUP_URL } from '../lib/neuron';
+
+interface Props {
+  title: string;
+  cart?: Cart | null;
+  /**
+   * Set on PRERENDERED pages (the product pages). Their HTML is built once
+   * and served from a CDN, so anything visitor-specific must not be baked
+   * into it: the cart count would be someone else's, and the developer-mode
+   * flag would be whatever was true at build time. Both are fetched by the
+   * browser instead — see the hydration script below.
+   */
+  static?: boolean;
+}
+const { title, cart, static: isStatic = false } = Astro.props;
+
+// Total UNITS, not lines. Adding the same SKU twice raises quantity on one
+// line, so `items.length` would sit at 1 and look broken even after a reload.
+const cartCount = cart?.items.reduce((n, i) => n + i.quantity, 0) ?? 0;
+
+// Prefer the cart's flag (already loaded); fall back to store config so the
+// banner shows on the very first page view, before any cart exists.
+//
+// Skipped entirely when prerendering: this would run at BUILD time, baking a
+// months-old answer into static HTML. The client asks after load instead.
+// On the shared demo store (scaffolded without a key)? See isSharedDemo.
+const sharedDemo = isSharedDemo;
+
+let developerMode = cart?.developerMode ?? false;
+if (!cart && !isStatic && !sharedDemo) {
+  try {
+    developerMode = (await neuron.getConfig()).developerMode;
+  } catch {
+    // Config is advisory — never block rendering on it.
+  }
+}
+---
+
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{title}</title>
+    <style is:global>
+      :root {
+        --ink: #16151a;
+        --muted: #6b6875;
+        --line: #e5e3ea;
+        --accent: #6a3fe0;
+        --bg: #fbfaf8;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root { --ink:#f3f1f7; --muted:#9b95a8; --line:#2a2733; --accent:#b39bf8; --bg:#0e0d12; }
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; background: var(--bg); color: var(--ink);
+        font: 16px/1.5 ui-sans-serif, system-ui, -apple-system, sans-serif;
+      }
+      .wrap { max-width: 860px; margin: 0 auto; padding: 0 24px; }
+      header { border-bottom: 1px solid var(--line); }
+      header .wrap { display: flex; align-items: center; justify-content: space-between; padding-block: 18px; }
+      a { color: inherit; }
+      .btn {
+        background: var(--accent); color: #fff; border: 0; border-radius: 10px;
+        padding: 12px 18px; font: inherit; font-weight: 600; cursor: pointer;
+      }
+      .btn[disabled] { opacity: .6; cursor: not-allowed; }
+      .btn-ghost { background: transparent; color: var(--ink); border: 1px solid var(--line); }
+      .card { border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+      .muted { color: var(--muted); }
+      /* Text-ish inputs only. A bare `input` rule also caught checkboxes and
+         radios, which then rendered as full-width bordered boxes — the
+         "billing same as shipping" tick and every delivery option sat
+         stretched across its card. */
+      input:not([type='checkbox']):not([type='radio']) {
+        width: 100%; padding: 11px 12px; border: 1px solid var(--line);
+        border-radius: 10px; background: transparent; color: inherit; font: inherit;
+      }
+      input[type='checkbox'], input[type='radio'] {
+        width: auto; accent-color: var(--accent); cursor: pointer;
+      }
+      .dev-banner {
+        background: color-mix(in srgb, var(--accent) 12%, transparent);
+        border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, transparent);
+        color: var(--ink); font-size: 14px; text-align: center; padding: 9px 16px;
+      }
+    </style>
+  </head>
+  <body>
+    {/* The tenant is on the built-in sandbox: client-supplied prices, mock
+        payments. The flag clears itself once you configure real providers,
+        so this banner needs no maintenance. */}
+    {sharedDemo && (
+      <div class="dev-banner" role="status">
+        <strong>Shared demo store</strong> — mock payments, nothing is charged. Orders go to
+        Neuron's demo admin, not yours. <a href={SIGNUP_URL}>Get your own free key</a> and
+        paste it into <code>.env</code> to make this store yours.
+      </div>
+    )}
+    {!sharedDemo && developerMode && (
+      <div class="dev-banner" role="status">
+        <strong>Developer mode</strong> — sandbox pricing, mock payments. Nothing is charged.
+      </div>
+    )}
+    {/* Prerendered pages render this empty and let the browser fill it in,
+        rather than baking a build-time answer into cached HTML. */}
+    {isStatic && !developerMode && !sharedDemo && (
+      <div class="dev-banner" role="status" data-dev-banner hidden>
+        <strong>Developer mode</strong> — sandbox pricing, mock payments. Nothing is charged.
+      </div>
+    )}
+
+    <header>
+      <div class="wrap">
+        <a href="/" style="font-weight:700;text-decoration:none">Neuron Store</a>
+        {/* The count is server-rendered, then kept live by the script at the
+            bottom of this file — pages that change the cart dispatch
+            `cart:updated` instead of forcing a reload. */}
+        <a href="/cart">Cart<span data-cart-count>{cartCount > 0 ? ` (${cartCount})` : ''}</span></a>
+      </div>
+    </header>
+
+    <main class="wrap" style="padding-block:40px">
+      <slot />
+    </main>
+
+    <footer class="wrap muted" style="padding-block:40px;font-size:14px">
+      Built with <a href="https://neuroncommerce.com/developers">Neuron Cart</a>.
+    </footer>
+
+    <script>
+      // Keeps the header count in step with the cart without a reload.
+      //
+      // Every cart mutation goes through YOUR /api/cart/* routes, and those
+      // return the updated cart — so the page already has the new state and
+      // only needs to say so. Any page can announce it:
+      //
+      //   const { cart } = await res.json();
+      //   document.dispatchEvent(new CustomEvent('cart:updated', { detail: cart }));
+      //
+      // Swap this for your framework's store when you outgrow it; the event
+      // is the seam, so the pages dispatching it don't change.
+      document.addEventListener('cart:updated', (e) => {
+        const cart = (e as CustomEvent).detail as
+          | { items?: Array<{ quantity: number }> }
+          | undefined;
+        const units = cart?.items?.reduce((n, i) => n + i.quantity, 0) ?? 0;
+        document.querySelectorAll('[data-cart-count]').forEach((el) => {
+          el.textContent = units > 0 ? ` (${units})` : '';
+        });
+      });
+    </script>
+
+    {isStatic && (
+      <script>
+        // Hydration for prerendered pages.
+        //
+        // The HTML around this was built once and is served from a CDN, so it
+        // knows nothing about you. This is the ONE request the page makes —
+        // which is the whole argument the product page is making, so it had
+        // better stay one. It reuses the `cart:updated` event above rather
+        // than touching the DOM itself, so there's a single place that knows
+        // how the header is drawn.
+        fetch('/api/cart')
+          .then((r) => (r.ok ? r.json() : null))
+          .then((data) => {
+            if (!data) return;
+            document.dispatchEvent(new CustomEvent('cart:updated', { detail: data.cart }));
+            if (data.cart?.developerMode) {
+              document.querySelector('[data-dev-banner]')?.removeAttribute('hidden');
+            }
+          })
+          .catch(() => {
+            // A cart we couldn't read is a header that says nothing, not a
+            // broken page. The product content is already on screen.
+          });
+      </script>
+    )}
+  </body>
+</html>

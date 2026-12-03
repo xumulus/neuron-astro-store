@@ -1,0 +1,31 @@
+---
+import { STEPS, type Step } from '../lib/checkout-flow';
+
+interface Props {
+  current: Step;
+}
+const { current } = Astro.props;
+const currentIndex = STEPS.findIndex((s) => s.id === current);
+---
+
+{/* Completed steps link back — a shopper who mistyped a number should not
+    have to abandon the checkout to fix it. Steps ahead aren't links: their
+    prerequisites don't exist yet, and the server would just redirect. */}
+<nav aria-label="Checkout progress" style="display:flex;gap:8px;align-items:center;margin:0 0 24px;font-size:14px;flex-wrap:wrap">
+  {STEPS.map((step, i) => (
+    <>
+      {i > 0 && <span class="muted" aria-hidden="true">›</span>}
+      {i < currentIndex ? (
+        <a href={step.path} style="text-decoration:none">{step.label}</a>
+      ) : (
+        <span
+          class={i === currentIndex ? '' : 'muted'}
+          style={i === currentIndex ? 'font-weight:600' : ''}
+          aria-current={i === currentIndex ? 'step' : undefined}
+        >
+          {step.label}
+        </span>
+      )}
+    </>
+  ))}
+</nav>

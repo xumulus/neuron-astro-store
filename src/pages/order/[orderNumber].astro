@@ -1,0 +1,98 @@
+---
+import type { Order } from '@neuron-cart/sdk';
+import { SMS_DISCLOSURE } from '@neuron-cart/sdk';
+import Layout from '../../components/Layout.astro';
+import { neuron, ORDER_COOKIE, isSharedDemo, SIGNUP_URL } from '../../lib/neuron';
+
+export const prerender = false;
+
+const { orderNumber } = Astro.params;
+
+/**
+ * Order numbers are sequential (`ORD-2026-00001`), so the URL alone proves
+ * nothing — typing the number one below yours would be someone else's
+ * order. The tenant API key can read ANY order in the store, which makes
+ * that this page's problem to solve, not the API's.
+ *
+ * The guard: confirm set an httpOnly cookie holding the order id. We fetch
+ * BY THAT ID and only show anything if it's the order in the URL. A visitor
+ * without the cookie still gets a confirmation page — just no details, and
+ * no way to act on the order.
+ */
+let order: Order | null = null;
+const orderId = Astro.cookies.get(ORDER_COOKIE)?.value;
+if (orderId) {
+  try {
+    const found = await neuron.orders.get(orderId);
+    if (found.orderNumber === orderNumber) order = found;
+  } catch {
+    // Treat an unreadable order as an unknown one.
+  }
+}
+
+const phone = order?.contact?.phone;
+---
+
+<Layout title={`Order ${orderNumber}`}>
+  <div class="card" style="text-align:center;padding:48px 24px">
+    <div style="font-size:48px">✓</div>
+    <h1 style="margin:12px 0 8px">Order confirmed</h1>
+    <p class="muted" style="margin:0 0 24px">
+      Your order number is <strong>{orderNumber}</strong>.
+    </p>
+    <a href="/" class="btn" style="text-decoration:none">Keep shopping</a>
+  </div>
+
+  {phone && (
+    <div class="card" style="margin-top:24px" data-sms>
+      <strong style="font-size:15px">Text me when it ships</strong>
+      <p class="muted" style="font-size:13px;line-height:1.6;margin:8px 0 12px">
+        {SMS_DISCLOSURE.CHECKOUT_TRANSACTIONAL} We'll use {phone} — the number on
+        this order.
+      </p>
+      <button class="btn" data-sms-optin style="padding:8px 14px;font-size:14px">
+        Yes, text me updates
+      </button>
+      <p class="muted" style="font-size:13px;margin:10px 0 0" data-sms-status role="status"></p>
+    </div>
+  )}
+
+  {isSharedDemo ? (
+    <div class="card" style="margin-top:24px">
+      <strong>That order went to Neuron's shared demo store.</strong>
+      <p class="muted" style="font-size:14px;margin:6px 0 12px">
+        Get your own free key and paste it into <code>NEURON_CART_KEY</code> in <code>.env</code>.
+        Your next order lands in your own admin, where you can refund it, ship it, and set up
+        tax, shipping and payments. No card needed.
+      </p>
+      <a class="btn" href={SIGNUP_URL}>Get your own free key</a>
+    </div>
+  ) : (
+  <p class="muted" style="margin-top:24px;font-size:14px">
+    This order is real — it exists in your Neuron Cart admin at
+    <a href="https://cart-admin.neuroncommerce.com">cart-admin.neuroncommerce.com</a>.
+    This page fetched it with <code>neuron.orders.get(id)</code>; add line items,
+    totals, and fulfilment status from the same object.
+  </p>
+  )}
+</Layout>
+
+<script>
+  // No account needed for any of this: the opt-in works for guests, which is
+  // most of the people who want shipping texts.
+  const btn = document.querySelector<HTMLButtonElement>('[data-sms-optin]');
+  const status = document.querySelector<HTMLParagraphElement>('[data-sms-status]');
+
+  btn?.addEventListener('click', async () => {
+    btn.disabled = true;
+    const res = await fetch('/api/order-sms', { method: 'POST' });
+    const body = await res.json();
+    if (res.ok) {
+      btn.hidden = true;
+      if (status) status.textContent = "✓ You'll get a text when it ships. Reply STOP any time.";
+      return;
+    }
+    btn.disabled = false;
+    if (status) status.textContent = body.error;
+  });
+</script>

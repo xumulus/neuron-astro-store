@@ -1,0 +1,91 @@
+---
+import Layout from '../components/Layout.astro';
+import TrustSignals from '../components/TrustSignals.astro';
+import WalletExpress from '../components/WalletExpress.astro';
+import { getCart, formatMoney } from '../lib/cart';
+
+export const prerender = false;
+
+const cart = await getCart(Astro.cookies);
+---
+
+<Layout title="Your cart" cart={cart}>
+  <h1 style="margin:0 0 24px">Your cart</h1>
+
+  <p id="cart-status" role="alert" style="display:none;margin:0 0 16px;color:#c0392b;font-size:14px"></p>
+
+  {!cart || cart.items.length === 0 ? (
+    <p class="muted">Nothing here yet. <a href="/">Browse the shop →</a></p>
+  ) : (
+    <div style="display:grid;gap:24px">
+      <div class="card" style="padding:0">
+        {cart.items.map((item) => (
+          <div style="display:flex;align-items:center;gap:16px;padding:16px;border-bottom:1px solid var(--line)">
+            <div style="flex:1">
+              <strong>{item.name}</strong>
+              <div class="muted" style="font-size:14px">
+                {formatMoney(item.unitPrice)} each
+              </div>
+            </div>
+            <input
+              type="number"
+              min="0"
+              value={item.quantity}
+              data-qty
+              data-item-id={item.id}
+              style="width:76px"
+            />
+            <strong style="min-width:80px;text-align:right">
+              {formatMoney(item.unitPrice * item.quantity)}
+            </strong>
+          </div>
+        ))}
+        <div style="display:flex;justify-content:space-between;padding:16px;font-size:18px">
+          <strong>Subtotal</strong>
+          <strong>{formatMoney(cart.subtotal)}</strong>
+        </div>
+      </div>
+
+      {/* Above the checkout button, because the point of it is skipping
+          what the checkout button starts. */}
+      <div style="display:grid;gap:8px;max-width:320px;margin-left:auto">
+        <WalletExpress cart={cart} />
+      </div>
+
+      <div style="display:flex;gap:12px;justify-content:flex-end">
+        <a href="/" class="btn btn-ghost" style="text-decoration:none">Keep shopping</a>
+        <a href="/checkout" class="btn" style="text-decoration:none">Checkout</a>
+      </div>
+
+      <div style="margin-top:12px;display:flex;justify-content:flex-end">
+        <TrustSignals />
+      </div>
+    </div>
+  )}
+</Layout>
+
+<script>
+  // Quantity 0 removes the line — the API route branches on it.
+  document.querySelectorAll<HTMLInputElement>('[data-qty]').forEach((input) => {
+    input.addEventListener('change', async () => {
+      const res = await fetch('/api/cart/items', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          itemId: input.dataset.itemId,
+          quantity: Number(input.value),
+        }),
+      });
+      // Reloading after a refused update just redraws the old quantity and
+      // looks like the input was ignored. Say so instead.
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        const status = document.getElementById('cart-status')!;
+        status.textContent = body.error ?? 'Could not update that line.';
+        status.style.display = 'block';
+        return;
+      }
+      location.reload();
+    });
+  });
+</script>

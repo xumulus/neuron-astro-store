@@ -1,0 +1,49 @@
+---
+import { neuron } from '../lib/neuron';
+
+/**
+ * The store's own reassurance copy — returns policy, support contact,
+ * guarantee — set in admin and published on `/v1/config`.
+ *
+ * It renders nothing when the store configured nothing. That is the whole
+ * design: a checkout must not invent a promise ("Free returns!") the
+ * merchant never made, and a placeholder is worse than a gap because it is
+ * a claim.
+ */
+let trust: {
+  returnsUrl?: string;
+  returnsLabel?: string;
+  supportEmail?: string;
+  supportPhone?: string;
+  guaranteeText?: string;
+} | undefined;
+
+try {
+  trust = (await neuron.getConfig()).trustSignals;
+} catch {
+  // Reassurance is the first thing to drop when config is unreachable.
+}
+
+const support = trust?.supportPhone ?? trust?.supportEmail;
+const supportHref = trust?.supportPhone
+  ? `tel:${trust.supportPhone.replace(/[^\d+]/g, '')}`
+  : trust?.supportEmail
+    ? `mailto:${trust.supportEmail}`
+    : undefined;
+const hasAny = Boolean(trust?.returnsUrl || support || trust?.guaranteeText);
+---
+
+{hasAny && (
+  <p
+    class="muted"
+    style="margin:0;font-size:13px;display:flex;flex-wrap:wrap;gap:6px 14px;align-items:center"
+  >
+    {trust?.returnsUrl && (
+      <a href={trust.returnsUrl} target="_blank" rel="noopener">
+        {trust.returnsLabel ?? 'Free returns'}
+      </a>
+    )}
+    {trust?.guaranteeText && <span>{trust.guaranteeText}</span>}
+    {support && <a href={supportHref}>Need help? {support}</a>}
+  </p>
+)}

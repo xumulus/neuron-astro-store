@@ -1,0 +1,129 @@
+---
+import type { Cart } from '@neuron-cart/sdk';
+import { neuron } from '../lib/neuron';
+
+interface Props {
+  cart: Cart;
+}
+const { cart } = Astro.props;
+
+/**
+ * The one-tap lane: Apple Pay / Google Pay straight from the cart, skipping
+ * all four checkout steps.
+ *
+ * Which wallet appears — if any — is the store's gateway config, published on
+ * `/v1/config` and read here. Nothing renders when the store has no wallet
+ * configured, and nothing renders when the shopper's device has no wallet
+ * either; the check for that is the browser's, so this component always ships
+ * a container and lets the script decide whether to fill it.
+ *
+ * Everything published here is a browser key by design. The tenant key stays
+ * on the server, which is why the sheet's two API calls go through
+ * `/api/checkout/wallet` rather than straight to Neuron Cart.
+ */
+let wallet: {
+  providers: Record<string, unknown>;
+  storeName: string;
+  currency: string;
+  country: string;
+} | null = null;
+
+try {
+  const config = await neuron.getConfig();
+  const providers = (config.walletProviders ?? {}) as Record<string, unknown>;
+  if (Object.keys(providers).length > 0) {
+    wallet = {
+      providers,
+      storeName: config.storeName ?? 'Order',
+      currency: config.currency ?? 'USD',
+      country: (config.allowedCountries?.[0] ?? 'US').toUpperCase(),
+    };
+  }
+} catch {
+  // No express lane this page load. The four-step checkout is right there.
+}
+
+const walletCart = wallet && {
+  subtotal: cart.subtotal,
+  items: cart.items.map((i) => ({
+    name: i.name,
+    quantity: i.quantity,
+    totalPrice: i.totalPrice,
+  })),
+  storeName: wallet.storeName,
+  currency: wallet.currency,
+  country: wallet.country,
+};
+---
+
+{wallet && (
+  <div id="wallet-express" style="display:grid;gap:8px">
+    <div data-wallet-buttons style="display:grid;gap:8px"></div>
+    <p data-wallet-error role="alert" style="margin:0;color:#c0392b;font-size:13px;display:none"></p>
+  </div>
+)}
+
+{wallet && (
+  <script define:vars={{ walletProviders: wallet.providers, walletCart }}>
+    // Handed down rather than re-fetched: the page already asked, and a
+    // wallet button that appears a round trip late has usually missed its
+    // moment.
+    window.__walletProviders = walletProviders;
+    window.__walletCart = walletCart;
+  </script>
+)}
+
+{wallet && (
+  <script>
+    import {
+      mountStripeWallet,
+      mountApplePayWallet,
+      mountGooglePayWallet,
+      type DriverContext,
+      type WalletProviders,
+    } from '../lib/wallet-express';
+
+    const root = document.getElementById('wallet-express');
+    const mount = root?.querySelector<HTMLDivElement>('[data-wallet-buttons]');
+    const errorEl = root?.querySelector<HTMLParagraphElement>('[data-wallet-error]');
+
+    if (root && mount && errorEl) {
+      const providers = ((window as any).__walletProviders ?? {}) as WalletProviders;
+      const ctx: DriverContext = {
+        cart: (window as any).__walletCart,
+        mount,
+        onOrder: (orderNumber) => { location.href = `/order/${orderNumber}`; },
+        onError: (message) => {
+          errorEl.textContent = message;
+          errorEl.style.display = 'block';
+        },
+      };
+
+      /**
+       * One button, not three. A store on Stripe gets Stripe's (it already
+       * covers both wallets); a store on Authorize.net gets whichever of
+       * Apple/Google Pay the device can actually do. Stacking every wallet a
+       * device supports turns a one-tap lane into a menu.
+       */
+      async function mountWallets() {
+        try {
+          if (providers.stripe) {
+            if (await mountStripeWallet(ctx, providers.stripe)) return;
+          }
+          const authnet = providers.authorizenet;
+          if (authnet?.applePay) {
+            if (await mountApplePayWallet(ctx, authnet.applePay)) return;
+          }
+          if (authnet?.googlePay) {
+            await mountGooglePayWallet(ctx, authnet.googlePay);
+          }
+        } catch {
+          // A wallet that won't load is not a checkout that won't work —
+          // stay silent and leave the normal button doing its job.
+        }
+      }
+
+      void mountWallets();
+    }
+  </script>
+)}

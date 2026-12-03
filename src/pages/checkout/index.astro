@@ -1,0 +1,17 @@
+---
+import { loadCheckout, STEPS } from '../../lib/checkout-flow';
+
+export const prerender = false;
+
+/**
+ * /checkout is a router, not a page.
+ *
+ * It sends the shopper to the first step whose answer is missing, which is
+ * also what makes every other entry point safe: a bookmark, a back button, a
+ * link from an email, or the cart page all arrive here and land somewhere
+ * coherent.
+ */
+const state = await loadCheckout(Astro.cookies);
+if (!state) return Astro.redirect('/cart');
+return Astro.redirect(STEPS.find((s) => s.id === state.step)!.path);
+---
